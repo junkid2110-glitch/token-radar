@@ -1,9 +1,9 @@
 // Launch Radar: a token-radar-01 entry (Node 22, standard library only).
 //
-// Reads /input/snapshot.json (or --input), values every farmable pre-token protocol with lib/model.ts,
-// builds a farm plan for each with lib/farm.ts, and writes:
+// Reads /input/snapshot.json (or --input), values every farmable pre-token protocol and builds its farm plan
+// with dashboard/model.js and dashboard/farm.js (the same files the page runs), and writes:
 //   /output/board.json     the ranked board the gate reads
-//   /output/data.js        the dashboard's data (window.RADAR), beside dashboard/
+//   /output/data.js        the snapshot for the page (window.SNAPSHOT), beside dashboard/
 //   /output/dashboard/     copied from this repository
 //   /output/screenshots/   copied from this repository
 //   /output/dossier.json   written last by the vendored make.fun library
@@ -13,7 +13,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { boardIssue, buildRadar, dataScript, parseSnapshot } from './lib/board.ts';
+import { boardIssue, buildBoard, dataScript, loadRadar, parseSnapshot } from './lib/board.ts';
 import { buildDossier } from './vendor/makefun-board.ts';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -37,13 +37,14 @@ if (!existsSync(inputFile)) fail(`no snapshot at ${inputFile}`, 2);
 const out = arg('output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
 
 const snapshot = parseSnapshot(readFileSync(inputFile, 'utf8'));
-const { board, data } = buildRadar(snapshot);
+const Radar = loadRadar(join(here, 'dashboard'));
+const board = buildBoard(Radar, snapshot);
 const issue = boardIssue(board, snapshot);
 if (issue !== null) fail(`board refused by self-check: ${issue}`);
 
 mkdirSync(out, { recursive: true });
-writeFileSync(join(out, 'board.json'), `${JSON.stringify({ model: data.meta.model, as_of: snapshot.as_of, rows: board })}\n`);
-writeFileSync(join(out, 'data.js'), dataScript(data));
+writeFileSync(join(out, 'board.json'), `${JSON.stringify({ model: Radar.MODEL.version, as_of: snapshot.as_of, rows: board })}\n`);
+writeFileSync(join(out, 'data.js'), dataScript(snapshot));
 
 function copyFiles(from: string, to: string): string[] {
   if (!existsSync(from)) return [];

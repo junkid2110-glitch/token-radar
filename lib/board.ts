@@ -1,8 +1,31 @@
-// Board assembly: ranked rows for the gate, the dashboard's data payload, and a self-check that refuses a
-// board the scorer would refuse.
+// Board assembly. The value model and the farm plans live in dashboard/model.js and dashboard/farm.js, the
+// same files the page runs, so board.json and every screen are computed by one piece of code. This module
+// loads them, writes the gate's rows, and refuses a board the scorer would refuse.
 
-import { buildPlan, stepText, type Plan } from './farm.ts';
-import { MODEL, MODEL_VERSION, SnapshotError, isPreToken, valueAll, type CategoryComps, type Snapshot, type Valued } from './model.ts';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { runInThisContext } from 'node:vm';
+
+export interface SnapshotProtocol {
+  slug: string;
+  name: string;
+  category: string | null;
+  chains: string[];
+  tvl_usd: number;
+  change_7d: number | null;
+  mcap_usd: number | null;
+  listed_at: string | null;
+  gecko_id: string | null;
+  symbol: string | null;
+}
+
+export interface Snapshot {
+  as_of: string;
+  source: string;
+  floor_usd: number;
+  protocols: SnapshotProtocol[];
+  watchlist: string[];
+}
 
 export interface BoardRow {
   slug: string;
@@ -11,6 +34,7 @@ export interface BoardRow {
   implied_value_usd: number;
   implied_low_usd: number;
   implied_high_usd: number;
+  confidence: string;
   category: string | null;
   tvl_usd: number;
   change_7d: number | null;
@@ -20,99 +44,39 @@ export interface BoardRow {
   farm_steps: string[];
 }
 
+/** Runs the dashboard's shared model and farm scripts in this process and returns their Radar namespace. */
+export function loadRadar(dashboardDir: string): any {
+  for (const file of ['model.js', 'farm.js']) runInThisContext(readFileSync(join(dashboardDir, file), 'utf8'), { filename: file });
+  return (globalThis as any).Radar;
+}
+
 export function parseSnapshot(text: string): Snapshot {
   const doc = JSON.parse(text) as Partial<Snapshot>;
-  if (typeof doc.as_of !== 'string' || !Array.isArray(doc.protocols) || !Array.isArray(doc.watchlist)) {
-    throw new SnapshotError('snapshot lacks as_of, protocols or watchlist');
-  }
+  if (typeof doc.as_of !== 'string' || !Array.isArray(doc.protocols) || !Array.isArray(doc.watchlist)) throw new Error('snapshot lacks as_of, protocols or watchlist');
   for (const p of doc.protocols) {
-    if (typeof p.slug !== 'string' || typeof p.tvl_usd !== 'number' || !Array.isArray(p.chains)) throw new SnapshotError(`malformed protocol ${JSON.stringify(p).slice(0, 80)}`);
+    if (typeof p.slug !== 'string' || typeof p.tvl_usd !== 'number' || !Array.isArray(p.chains)) throw new Error(`malformed protocol ${JSON.stringify(p).slice(0, 80)}`);
   }
   return doc as Snapshot;
 }
 
-/** Compact comp for the page: [name, symbol, mcap, tvl]. */
-const compRow = (c: CategoryComps['peers'][number]) => [c.name, c.symbol, c.mcap, c.tvl];
-
-export function buildRadar(snapshot: Snapshot) {
-  const { rows, byCategory, global, medianAge, setAside } = valueAll(snapshot);
-  const plans: Plan[] = rows.map(buildPlan);
-  const board: BoardRow[] = rows.map((v: Valued, i) => ({
+export function buildBoard(Radar: any, snapshot: Snapshot): BoardRow[] {
+  const { rows } = Radar.valueBoard(snapshot);
+  return rows.map((v: any) => ({
     slug: v.p.slug,
     name: v.p.name,
-    rank: i + 1,
+    rank: v.rank,
     implied_value_usd: v.implied,
     implied_low_usd: v.low,
     implied_high_usd: v.high,
+    confidence: v.conf,
     category: v.p.category,
     tvl_usd: v.p.tvl_usd,
     change_7d: v.p.change_7d,
     days_without_token: v.age,
     watchlist: v.watch,
     token_status: v.linked ? 'brand-trades' : 'pre-token',
-    farm_steps: plans[i]!.steps.map(stepText),
+    farm_steps: Radar.planFor(v, Radar.MODEL).steps.map(Radar.stepText),
   }));
-
-  const r4 = (x: number) => Math.round(x * 10_000) / 10_000;
-  const live = snapshot.protocols.filter((p) => !isPreToken(p));
-  const categories = [...byCategory.values()]
-    .sort((a, b) => b.n - a.n || (a.category < b.category ? -1 : 1))
-    .map((c) => ({ c: c.category, n: c.n, med: c.raw_median === null ? null : r4(c.raw_median), m: r4(c.multiple), lo: r4(c.low), hi: r4(c.high), peers: c.peers.slice(0, 6).map(compRow) }));
-
-  const data = {
-    meta: {
-      as_of: snapshot.as_of,
-      source: snapshot.source,
-      floor: snapshot.floor_usd,
-      model: MODEL_VERSION,
-      constants: MODEL,
-      universe: snapshot.protocols.length,
-      watchlist: snapshot.watchlist.length,
-      live: live.length,
-      live_with_mcap: global.n,
-      pre_token: snapshot.protocols.filter(isPreToken).length,
-      set_aside: setAside,
-      median_age: medianAge,
-      global: { m: r4(global.multiple), lo: r4(global.low), hi: r4(global.high) },
-    },
-    categories,
-    live: global.peers.slice(0, 14).map(compRow),
-    // The comps nearest the global median multiple, largest first: the fallback set a thin category borrows.
-    mid: [...global.peers].sort((a, b) => Math.abs(Math.log(a.ratio / global.multiple)) - Math.abs(Math.log(b.ratio / global.multiple))).slice(0, 5).sort((a, b) => b.mcap - a.mcap).map(compRow),
-    rows: rows.map((v, i) => {
-      const plan = plans[i]!;
-      return {
-        s: v.p.slug,
-        n: v.p.name,
-        r: i + 1,
-        c: v.p.category,
-        ch: v.p.chains,
-        tvl: v.p.tvl_usd,
-        d7: v.p.change_7d,
-        age: v.age,
-        lst: v.p.listed_at,
-        w: v.watch ? 1 : 0,
-        lk: v.linked ? [v.linked.name, v.linked.symbol] : null,
-        iv: v.implied,
-        lo: v.low,
-        hi: v.high,
-        f: [r4(v.f.multiple), r4(v.f.growth), r4(v.f.maturity), r4(v.f.reach), r4(v.f.linkage)],
-        pl: {
-          pb: plan.playbook,
-          rt: plan.route,
-          gas: plan.gas,
-          sz: plan.size,
-          hz: plan.horizon,
-          su: plan.setup_usd,
-          sm: plan.setup_min,
-          k: plan.drop_per_1k,
-          ds: plan.drop_on_size,
-          st: plan.steps.map((s) => [s.kind, s.text, s.cost, s.time]),
-        },
-      };
-    }),
-  };
-  return { board, data };
 }
 
 /** The gate's checks, run before anything is written. Null when the board passes. */
@@ -135,6 +99,8 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null
   return null;
 }
 
-export function dataScript(data: unknown): string {
-  return `window.RADAR=${JSON.stringify(data)};\n`;
+/** The page's data: the snapshot itself, which the page values with the same model.js. */
+export function dataScript(snapshot: Snapshot): string {
+  const { as_of, source, floor_usd, watchlist, protocols } = snapshot;
+  return `window.SNAPSHOT=${JSON.stringify({ as_of, source, floor_usd, watchlist, protocols })};\n`;
 }

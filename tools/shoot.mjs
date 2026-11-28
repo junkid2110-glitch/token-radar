@@ -1,5 +1,5 @@
 // Takes the three dossier screenshots of out/dashboard with headless Chromium over the DevTools protocol.
-// Each shot is a 1440x900 JPEG whose quality is searched so the file lands between 300 and 350 KB.
+// Each shot is a 1440 × SHOT_H (default 1080) JPEG whose quality is searched so the file lands between 300 and 350 KB.
 //
 //   node tools/shoot.mjs <out dir> <screenshots dir>
 import { spawn } from 'node:child_process';
@@ -15,7 +15,7 @@ const SHOTS = [
   ['2-detail.jpg', '#/p/gauntlet'],
   ['3-filtered.jpg', '#/?seg=early&grow=1&tvl=10000000'],
 ];
-const W = 1440, H = 900, LO = 300 * 1024, HI = 350 * 1024;
+const W = 1440, H = Number(process.env.SHOT_H || 1080), LO = 300 * 1024, HI = 350 * 1024;
 
 const profile = mkdtempSync(join(tmpdir(), 'radar-shot-'));
 const port = 9300 + Math.floor(Math.random() * 500);
@@ -41,6 +41,7 @@ const pending = new Map();
 ws.addEventListener('message', (e) => {
   const m = JSON.parse(e.data);
   if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); }
+  if (m.method === 'Runtime.exceptionThrown') process.stderr.write(`page error: ${m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text}\n`);
 });
 const send = (method, params = {}) => new Promise((res, rej) => {
   const n = ++id;
@@ -48,6 +49,7 @@ const send = (method, params = {}) => new Promise((res, rej) => {
   ws.send(JSON.stringify({ id: n, method, params }));
 });
 
+await send('Runtime.enable');
 await send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: 1, mobile: false });
 const base = pathToFileURL(join(out, 'dashboard', 'index.html')).href;
 for (const [name, hash] of SHOTS) {
