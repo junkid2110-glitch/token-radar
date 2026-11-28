@@ -83,7 +83,7 @@
   }
 
   // ---------- board ----------
-  const COLS = [['r', '#', 'l'], ['', 'Protocol', 'l'], ['tvl', 'TVL'], ['d7', '7d TVL Δ'], ['age', 'No token'], ['m', 'Comp ×'], ['iv', 'Implied value · P25–P75'], ['', 'Conf.'], ['', 'Farm plan · net of costs', 'l']];
+  const COLS = [['r', '#', 'l'], ['', 'Protocol', 'l'], ['tvl', 'TVL'], ['d7', '7d TVL Δ'], ['age', 'No token'], ['m', 'Comp ×'], ['iv', 'Implied value · P25–P75'], ['', 'Conf.'], ['', 'Farm plan · net', 'l']];
   function boardView(st, list) {
     const segN = { all: N, wl: rows.filter((r) => r.watch).length, early: rows.filter((r) => !r.watch).length, new: rows.filter((r) => r.age !== null && r.age < 180).length };
     const seg = [['all', 'All'], ['wl', 'Watchlist'], ['early', 'Early'], ['new', '< 180d']].map(([k, l]) => `<button data-seg="${k}" class="${st.seg === k ? 'on' : ''}">${l}<b>${segN[k]}</b></button>`).join('');
@@ -103,7 +103,7 @@
       return `<tr data-slug="${esc(p.slug)}"><td class="rk l">${r.rank}</td>
 <td class="l"><div class="pn">${avatar(r)}<div><b>${esc(p.name)}${tags(r)}</b><small>${esc(p.category || 'Uncategorised')} · ${p.chains.length} chain${p.chains.length === 1 ? '' : 's'}</small></div></div></td>
 <td class="num">${usd(p.tvl_usd)}</td>
-<td class="num"><span class="d7 ${cls(d)}"><s style="width:${d === null ? 0 : Math.min(28, Math.abs(d) * 1.4)}px"></s>${pct(d)}</span></td>
+<td class="num"><span class="d7 ${cls(d)}"><s style="width:${d === null ? 0 : Math.min(28, Math.abs(d) * 1.4)}px"></s>${pct(d)}${Math.abs(d) > M.growth_cap ? '<sup>cap</sup>' : ''}</span></td>
 <td class="num dim">${r.age === null ? '—' : r.age + 'd'}</td>
 <td class="num dim" title="${esc(basisLabel(r.basis))}">${mult(r.f.multiple)}<sup>${r.basis.level[0].toUpperCase()}</sup></td>
 <td><div class="ivc"><span class="bar"><i style="width:${Math.max(3, ((Math.log10(r.implied) - 5) / (top - 5)) * 100)}%"></i></span><span><b class="num iv">${usd(r.implied)}</b><small class="num rng">${usd(r.low)}–${usd(r.high)}</small></span></div></td>
@@ -132,14 +132,14 @@ ${chips.length ? `<div class="active"><label>Filters</label>${chips.map((c) => `
     const X = (d) => L + Math.sqrt(d / xMax) * (W - L - Rt);
     const Y = (g) => T + ((30 - Math.max(-30, Math.min(30, g))) / 60) * (H - T - B);
     const rad = (v) => 1.6 + Math.sqrt(v / rows[0].implied) * 13;
-    let g = `<rect x="${L}" y="${T}" width="${X(365) - L}" height="${Y(0) - T}" fill="rgba(69,212,168,.05)"/>`;
+    let g = `<rect x="${L}" y="${T}" width="${X(365) - L}" height="${Y(0) - T}" fill="rgba(11,143,99,.06)"/>`;
     for (const d of [0, 30, 90, 180, 365, 730, 1460].filter((d) => d <= xMax)) g += `<line class="gl" x1="${X(d)}" x2="${X(d)}" y1="${T}" y2="${H - B}"/><text x="${X(d)}" y="${H - 6}" text-anchor="middle">${d < 365 ? d + 'd' : d / 365 + 'y'}</text>`;
     for (const v of [-30, 0, 30]) g += `<line class="gl" x1="${L}" x2="${W - Rt}" y1="${Y(v)}" y2="${Y(v)}"/><text x="${L - 4}" y="${Y(v) + 3}" text-anchor="end">${v > 0 ? '+' : ''}${v}%</text>`;
     g += `<text x="${L + 5}" y="${T + 11}" style="fill:var(--teal)">young · growing</text><text x="${W - Rt - 4}" y="${H - B - 5}" text-anchor="end">mature · bleeding</text>`;
     const inSet = new Set(list), color = { wl: 'var(--violet)', early: 'var(--amber)', lk: 'var(--coral)' };
     const pts = rows.slice().reverse().filter((r) => r.age !== null && r.p.change_7d !== null).map((r) => {
       const on = !hi || inSet.has(r);
-      return `<circle class="pt" cx="${X(r.age).toFixed(1)}" cy="${Y(r.p.change_7d).toFixed(1)}" r="${rad(r.implied).toFixed(1)}" fill="${on ? color[status(r)] : '#2a3341'}" fill-opacity="${on ? 0.7 : 0.45}"><title>${esc(r.p.name)}: ${usd(r.implied)}</title></circle>`;
+      return `<circle class="pt" cx="${X(r.age).toFixed(1)}" cy="${Y(r.p.change_7d).toFixed(1)}" r="${rad(r.implied).toFixed(1)}" fill="${on ? color[status(r)] : '#d5dbe3'}" fill-opacity="${on ? 0.75 : 0.6}"><title>${esc(r.p.name)}: ${usd(r.implied)}</title></circle>`;
     }).join('');
     let lastY = -99; // labels closer than 11px are pushed down so none overlap
     const labels = list.filter((r) => r.age !== null && r.p.change_7d !== null).slice(0, 3).sort((a, b) => b.p.change_7d - a.p.change_7d).map((r) => {
@@ -225,7 +225,7 @@ ${parts.map(([c, n, l]) => `<div class="srow"><i class="${c}"></i><span>${l}</sp
 <section class="cols"><div class="stack">
 <div class="card"><h3>Value build-up <small>TVL × multiple × growth × maturity × reach × linkage</small></h3><table class="build">${build}<tr class="tot"><td>Implied value</td><td>P25 ${usd(r.low)} · P75 ${usd(r.high)}</td><td></td><td></td><td class="num">${usd(r.implied)}</td></tr></table></div>
 <div class="card"><h3>Value vs comparables <small>mcap/TVL · <i class="dot cp"></i>${esc(b.key)} <i class="dot co"></i>other comps</small></h3>${compChart(r)}
-<table class="mini"><tr><th>Comparable</th><th>Token</th><th>Mcap</th><th>TVL</th><th>Mcap/TVL</th></tr>${b.peers.slice(0, 5).map((c) => `<tr><td>${esc(c.name)} <span class="faint">${esc(c.category)}</span></td><td class="dim">${esc(c.symbol)}</td><td class="num">${usd(c.mcap)}</td><td class="num dim">${usd(c.tvl)}</td><td class="num">${mult(c.ratio)}</td></tr>`).join('')}</table></div>
+<table class="mini"><tr><th>Nearest comps</th><th>Token</th><th>Mcap</th><th>TVL</th><th>Mcap/TVL</th></tr>${b.peers.slice().sort((x, y) => Math.abs(Math.log(x.ratio / b.m)) - Math.abs(Math.log(y.ratio / b.m))).slice(0, 5).map((c) => `<tr><td>${esc(c.name)} <span class="faint">${esc(c.category)}</span></td><td class="dim">${esc(c.symbol)}</td><td class="num">${usd(c.mcap)}</td><td class="num dim">${usd(c.tvl)}</td><td class="num">${mult(c.ratio)}</td></tr>`).join('')}</table></div>
 </div>
 <div class="card"><h3>Farm plan · ${plan.label} <small>${plan.steps.length} steps · cost, time and risk each</small></h3>
 <div class="planhead">${[['Route', esc(plan.route)], ['Position', usd(plan.size)], ['Horizon', plan.horizon + ' days'], ['All-in cost', usd(plan.cost)], ['Expected drop', usd(plan.drop)]].map(([l, v]) => `<div><label>${l}</label><b>${v}</b></div>`).join('')}</div>
@@ -272,10 +272,7 @@ ${li('reach', `1 + ${M.reach_step}·min(chains − 1, ${M.reach_cap})`)}${li('li
     if (reset) reset.addEventListener('click', () => go(Object.assign({}, DEF)));
     view.querySelector('tbody').addEventListener('click', (e) => { const tr = e.target.closest('tr[data-slug]'); if (tr) location.hash = '#/p/' + encodeURIComponent(tr.dataset.slug); });
   }
-  document.addEventListener('keydown', (e) => {
-    if (e.key === '/' && document.activeElement.tagName !== 'INPUT') { const q = document.getElementById('q'); if (q) { e.preventDefault(); q.focus(); } }
-    if (e.key === 'Escape' && parse().page !== 'board') location.hash = lastBoard;
-  });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && parse().page !== 'board') location.hash = lastBoard; });
   window.addEventListener('hashchange', () => { render(); if (parse().page !== 'board') window.scrollTo(0, 0); });
   chrome();
   render();
