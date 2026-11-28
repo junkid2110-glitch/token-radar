@@ -34,13 +34,15 @@ export interface BoardRow {
   implied_value_usd: number;
   implied_low_usd: number;
   implied_high_usd: number;
-  confidence: string;
+  launch_value_usd: number;
+  token_odds: number;
+  verdict: string;
+  net_usd: number;
   category: string | null;
   tvl_usd: number;
   change_7d: number | null;
   days_without_token: number | null;
   watchlist: boolean;
-  token_status: 'pre-token' | 'brand-trades';
   farm_steps: string[];
 }
 
@@ -59,24 +61,30 @@ export function parseSnapshot(text: string): Snapshot {
   return doc as Snapshot;
 }
 
-export function buildBoard(Radar: any, snapshot: Snapshot): BoardRow[] {
+export function buildBoard(Radar: any, snapshot: Snapshot): { board: BoardRow[]; check: unknown } {
   const { rows } = Radar.valueBoard(snapshot);
-  return rows.map((v: any) => ({
-    slug: v.p.slug,
-    name: v.p.name,
-    rank: v.rank,
-    implied_value_usd: v.implied,
-    implied_low_usd: v.low,
-    implied_high_usd: v.high,
-    confidence: v.conf,
-    category: v.p.category,
-    tvl_usd: v.p.tvl_usd,
-    change_7d: v.p.change_7d,
-    days_without_token: v.age,
-    watchlist: v.watch,
-    token_status: v.linked ? 'brand-trades' : 'pre-token',
-    farm_steps: Radar.planFor(v, Radar.MODEL).steps.map(Radar.stepText),
-  }));
+  const board = rows.map((v: any) => {
+    const plan = Radar.planFor(v, Radar.MODEL.share);
+    return {
+      slug: v.p.slug,
+      name: v.p.name,
+      rank: v.rank,
+      implied_value_usd: v.implied,
+      implied_low_usd: v.low,
+      implied_high_usd: v.high,
+      launch_value_usd: Math.round(v.launch),
+      token_odds: Math.round(v.odds * 1e4) / 1e4,
+      verdict: plan.verdict,
+      net_usd: Math.round(plan.net),
+      category: v.p.category,
+      tvl_usd: v.p.tvl_usd,
+      change_7d: v.p.change_7d,
+      days_without_token: v.days,
+      watchlist: v.watch,
+      farm_steps: plan.steps.map(Radar.stepText),
+    };
+  });
+  return { board, check: Radar.digest(rows) };
 }
 
 /** The gate's checks, run before anything is written. Null when the board passes. */
@@ -99,8 +107,9 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null
   return null;
 }
 
-/** The page's data: the snapshot itself, which the page values with the same model.js. */
-export function dataScript(snapshot: Snapshot): string {
+/** The page's data: the snapshot, which the page values with the same model.js, and the digest of the board
+ * main.ts wrote, which the page recomputes and compares on screen. */
+export function dataScript(snapshot: Snapshot, check: unknown): string {
   const { as_of, source, floor_usd, watchlist, protocols } = snapshot;
-  return `window.SNAPSHOT=${JSON.stringify({ as_of, source, floor_usd, watchlist, protocols })};\n`;
+  return `window.SNAPSHOT=${JSON.stringify({ as_of, source, floor_usd, watchlist, protocols })};\nwindow.BOARD_CHECK=${JSON.stringify(check)};\n`;
 }

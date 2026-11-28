@@ -3,7 +3,7 @@
 // Reads /input/snapshot.json (or --input), values every farmable pre-token protocol and builds its farm plan
 // with dashboard/model.js and dashboard/farm.js (the same files the page runs), and writes:
 //   /output/board.json     the ranked board the gate reads
-//   /output/data.js        the snapshot for the page (window.SNAPSHOT), beside dashboard/
+//   /output/data.js        the snapshot and board digest for the page (window.SNAPSHOT, BOARD_CHECK)
 //   /output/dashboard/     copied from this repository
 //   /output/screenshots/   copied from this repository
 //   /output/dossier.json   written last by the vendored make.fun library
@@ -38,13 +38,13 @@ const out = arg('output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
 
 const snapshot = parseSnapshot(readFileSync(inputFile, 'utf8'));
 const Radar = loadRadar(join(here, 'dashboard'));
-const board = buildBoard(Radar, snapshot);
+const { board, check } = buildBoard(Radar, snapshot);
 const issue = boardIssue(board, snapshot);
 if (issue !== null) fail(`board refused by self-check: ${issue}`);
 
 mkdirSync(out, { recursive: true });
 writeFileSync(join(out, 'board.json'), `${JSON.stringify({ model: Radar.MODEL.version, as_of: snapshot.as_of, rows: board })}\n`);
-writeFileSync(join(out, 'data.js'), dataScript(snapshot));
+writeFileSync(join(out, 'data.js'), dataScript(snapshot, check));
 
 function copyFiles(from: string, to: string): string[] {
   if (!existsSync(from)) return [];
