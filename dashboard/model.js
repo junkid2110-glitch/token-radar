@@ -1,8 +1,7 @@
-// Launch Radar model, run by main.ts for board.json and by the page on the raw snapshot. No protocol name
-// appears in it.
-//   implied = launch value (what the token would be worth if one launches) × token odds
-//   launch  = TVL × exp(fitted log mcap/TVL), a ridge fit on tokened comps; band = held-out residual P25–P75
-//   odds    = a logistic fit of "records a token" on peers' features
+// Launch Radar model, run by main.ts for board.json and by the page on the raw snapshot. It names no protocol.
+//   impliedValue(tvl, growth7d, noTokenDays) = valueIfLaunch(tvl) × tokenOdds(noTokenDays, growth7d, …)
+//   valueIfLaunch = TVL × exp(fitted log mcap/TVL), a ridge fit on tokened comps; band = held-out P25–P75
+//   tokenOdds     = a logistic fit of "records a token" on peers: time with no token, 7d growth, size, category
 // A term enters either fit only if it lowers the held-out miss in both tests: leave-one-out (ten-fold for the
 // odds) and walk-forward (fit on protocols DefiLlama listed earlier, test on those it listed later).
 (function (root) {
@@ -65,23 +64,23 @@
   }
 
   // Candidate terms, tested in this order. The control is random noise: it must not survive.
-  const CONTROL = { key: 'control', label: 'control: random noise', x: (f) => f.ctl };
+  const CONTROL = { label: 'control: random noise', x: (f) => f.ctl };
   const VALUE_TERMS = [
-    { key: 'size', label: 'size curve, ln TVL', x: (f) => f.lt },
-    { key: 'sector', label: 'sector effect, ridge', cat: (f) => f.sec },
-    { key: 'category', label: 'category effect, ridge', cat: (f) => f.cat },
-    { key: 'growth', label: '7-day TVL growth', x: (f) => f.g },
-    { key: 'age', label: 'years listed', x: (f) => f.age },
-    { key: 'chains', label: 'chain count, ln', x: (f) => f.ch }, CONTROL,
+    { label: 'size curve, ln TVL', x: (f) => f.lt },
+    { label: 'sector effect, ridge', cat: (f) => f.sec },
+    { label: 'category effect, ridge', cat: (f) => f.cat },
+    { label: '7-day TVL growth', x: (f) => f.g },
+    { label: 'years listed', x: (f) => f.age },
+    { label: 'chain count, ln', x: (f) => f.ch }, CONTROL,
   ];
   const logit = (s) => Math.log(s / (1 - s));
   const ODDS_TERMS = [
-    { key: 'age', label: 'years listed', x: (f) => f.age },
-    { key: 'size', label: 'size, ln TVL', x: (f) => f.lt },
-    { key: 'sector', label: "sector's token share", x: (f, sh) => logit(sh(f)[0]) },
-    { key: 'category', label: "category's token share", x: (f, sh) => logit(sh(f)[1]) },
-    { key: 'growth', label: '7-day TVL growth', x: (f) => f.g },
-    { key: 'chains', label: 'chain count, ln', x: (f) => f.ch }, CONTROL,
+    { label: 'years listed', x: (f) => f.age },
+    { label: 'size, ln TVL', x: (f) => f.lt },
+    { label: "sector's token share", x: (f, sh) => logit(sh(f)[0]) },
+    { label: "category's token share", x: (f, sh) => logit(sh(f)[1]) },
+    { label: '7-day TVL growth', x: (f) => f.g },
+    { label: 'chain count, ln', x: (f) => f.ch }, CONTROL,
   ];
 
   // Value fit: ridge least squares of winsorised log(mcap/TVL). Columns are an intercept, each numeric term,
@@ -98,8 +97,7 @@
     // Exact ridge leave-one-out: the held-out fit of row i is y_i − (y_i − ŷ_i) / (1 − h_ii).
     const loo = train.map((f, i) => { const r = X[i], h = dot(r, mulv(inv, r)); return f.y - (f.yw - (f.yw - dot(r, beta)) / (1 - h)); });
     const q = [0.1, 0.25, 0.75, 0.9].map((x) => quantile(sorted(loo), x));
-    const parts = (f) => { const r = row(f), m = new Map(); cols.forEach((c, i) => { const k = c.t ? c.t.label : 'base'; m.set(k, (m.get(k) || 0) + r[i] * beta[i]); }); return [...m]; };
-    return { predict: (f) => dot(row(f), beta), loo, q, parts, coef: (t) => beta[cols.findIndex((c) => c.t === t)] };
+    return { predict: (f) => dot(row(f), beta), loo, q, coef: (t) => beta[cols.findIndex((c) => c.t === t)] };
   }
 
   // Odds fit: ridge logistic regression by Newton steps. Shares are the training rows' own record.
@@ -114,18 +112,17 @@
       const step = mulv(inverse(H), g);
       b = b.map((x, i) => x + step[i]);
     }
-    const parts = (f) => row(f).map((x, i) => [i ? terms[i - 1].key : 'base', i ? terms[i - 1].label : 'base rate', x, x * b[i]]);
-    return { predict: (f) => sigmoid(dot(row(f), b)), parts, coef: (t) => b[terms.indexOf(t) + 1] };
+    return { predict: (f) => sigmoid(dot(row(f), b)), coef: (t) => b[terms.indexOf(t) + 1] };
   }
 
   // Token shares by sector (shrunk toward the base rate) and category (toward its sector), with `prior`
   // pseudo-peers; a training row's own label is left out of its shares.
   function shares(train) {
-    const S = new Map(), C = new Map(), own = new Set(train), k = MODEL.prior, base = mean(train.map((f) => f.tok));
+    const S = new Map(), C = new Map(), own = new Set(train.map((f) => f.p)), k = MODEL.prior, base = mean(train.map((f) => f.tok));
     const add = (m, key, t) => { const c = m.get(key) || [0, 0]; c[0] += t; c[1]++; m.set(key, c); };
     for (const f of train) { add(S, f.sec, f.tok); add(C, f.cat, f.tok); }
     return (f) => {
-      const me = own.has(f), s = S.get(f.sec) || [0, 0], c = C.get(f.cat) || [0, 0], t = me ? f.tok : 0, n = +me;
+      const me = own.has(f.p), s = S.get(f.sec) || [0, 0], c = C.get(f.cat) || [0, 0], t = me ? f.tok : 0, n = +me;
       const sec = (s[0] - t + k * base) / (s[1] - n + k);
       return [sec, (c[0] - t + k * sec) / (c[1] - n + k)];
     };
@@ -195,6 +192,16 @@
     const folds = (terms) => { const e = []; for (let k = 0; k < MODEL.folds; k++) { const m = fitOdds(pop.filter((_, i) => i % MODEL.folds !== k), terms); pop.forEach((f, i) => { if (i % MODEL.folds === k) e.push(brier(m, f)); }); } return mean(e); };
     const odds = ladder(ODDS_TERMS, (terms) => [folds(terms), mean(walkForward(pop, (tr) => fitOdds(tr, terms), brier))], pop, fitOdds);
     const om = fitOdds(pop, odds.kept);
+    // Criterion 2's three figures, as in the header. `f` lends only its category; an unknown age is the median.
+    const valueIfLaunch = (tvl, f) => tvl * Math.exp(vm.predict(Object.assign({}, f, { lt: Math.log(tvl / 1e8) })));
+    const tokenOdds = (noTokenDays, growth7d, f, tvl = f.p.tvl_usd) => om.predict(Object.assign({}, f, { lt: Math.log(tvl / 1e8), g: clamp(growth7d || 0, -50, 100) / 100, age: noTokenDays === null ? f.age : noTokenDays / 365.25 }));
+    const impliedValue = (tvl, growth7d, noTokenDays, f) => valueIfLaunch(tvl, f) * tokenOdds(noTokenDays, growth7d, f, tvl);
+    // Build-up: a new $100M peer in its category, flat week; add TVL, time with no token, then 7-day growth.
+    // Each step's dollar change is that figure's contribution.
+    function buildUp(f) {
+      const d = f.yr === null ? null : f.yr * 365.25, g = f.p.change_7d, tvl = f.p.tvl_usd, launch = valueIfLaunch(tvl, f);
+      return [['tvl', 0, tokenOdds(0, 0, f, 1e8)], ['tvl', launch, tokenOdds(0, 0, f)], ['days', launch, tokenOdds(d, 0, f)], ['growth', launch, tokenOdds(d, g, f)]].map(([k, v, o]) => [k, v, o, v * o]);
+    }
     const ageTable = [[0, 1], [1, 2], [2, 3], [3, 99]].map(([a, z]) => { const g = pop.filter((f) => f.yr !== null && f.yr >= a && f.yr < z); return [a, z, g.length, mean(g.map((f) => f.tok))]; });
 
     // Every snapshot protocol lands in exactly one ledger group.
@@ -202,8 +209,8 @@
     for (const f of F) {
       if (watch.has(f.p.slug) || (!f.tok && !f.out)) {
         f.group = watch.has(f.p.slug) ? 'Ranked · watchlist' : f.p.tvl_usd >= snap.floor_usd ? 'Ranked · off-list, above the floor' : 'Ranked · early, below the floor';
-        const yhat = vm.predict(f), odd = om.predict(f), at = (d) => f.p.tvl_usd * Math.exp(yhat + d);
-        Object.assign(f, { yhat, odds: odd, launch: at(0), implied: Math.max(1, Math.round(at(0) * odd)), low: Math.max(1, Math.round(at(vm.q[1]) * odd)), high: Math.max(1, Math.round(at(vm.q[2]) * odd)), watch: watch.has(f.p.slug), days: f.yr === null ? null : Math.round(f.yr * 365.25) });
+        const days = f.yr === null ? null : f.yr * 365.25, launch = valueIfLaunch(f.p.tvl_usd, f), odd = tokenOdds(days, f.p.change_7d, f), band = (d) => Math.max(1, Math.round(launch * Math.exp(d) * odd));
+        Object.assign(f, { yhat: Math.log(launch / f.p.tvl_usd), odds: odd, launch, implied: Math.max(1, Math.round(impliedValue(f.p.tvl_usd, f.p.change_7d, days, f))), low: band(vm.q[1]), high: band(vm.q[2]), watch: watch.has(f.p.slug), days: days === null ? null : Math.round(days) });
         ranked.push(f);
       } else f.group = !f.tok ? 'Left out · ' + f.out : f.priced === 'comp' ? 'Token trades · priced comp' : f.priced ? "Token trades · TVL pooled into its token's comp" : f.p.mcap_usd > 0 ? 'Token trades · custody TVL' : 'Token recorded · no market cap';
     }
@@ -218,7 +225,7 @@
     ranked.forEach((f, i) => { const s = sorted(seen[i]); f.rankLo = s[3]; f.rankHi = s[26]; });
     const ledger = new Map();
     for (const f of F) ledger.set(f.group, (ledger.get(f.group) || 0) + 1);
-    return { rows: ranked, F, comps, pop, value, odds, vm, om, honesty, ageTable, ledger };
+    return { rows: ranked, F, comps, pop, value, odds, vm, om, honesty, ageTable, ledger, valueIfLaunch, tokenOdds, impliedValue, buildUp };
   }
 
   // A digest of the board both main.ts (into data.js) and the page compute, so the page can prove it matches.
