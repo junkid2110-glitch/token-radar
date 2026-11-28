@@ -1,12 +1,13 @@
 // Launch Radar model, run by main.ts for board.json and by the page on the raw snapshot. It names no protocol.
-//   impliedValue(tvl, growth7d, noTokenDays) = valueIfLaunch(tvl) × tokenOdds(noTokenDays, growth7d, …)
+//   impliedValue(tvl, growth7d, noTokenDays) = valueIfLaunch(tvl a week on) × tokenOdds(noTokenDays, …)
+//   a week on     = TVL × (1 + 7d growth, capped −50%…+100%): the record carried forward one more week
 //   valueIfLaunch = TVL × exp(fitted log mcap/TVL), a ridge fit on tokened comps; band = held-out P25–P75
-//   tokenOdds     = a logistic fit of "records a token" on peers: time with no token, 7d growth, size, category
+//   tokenOdds     = a logistic fit of "records a token" on peers: time with no token, size, category
 // A term enters either fit only if it lowers the held-out miss in both tests: leave-one-out (ten-fold for the
 // odds) and walk-forward (fit on protocols DefiLlama listed earlier, test on those it listed later).
 (function (root) {
   'use strict';
-  const MODEL = { version: 'lr-4.0', ridge: 3, prior: 5, slices: 5, folds: 10, gain: 0.01, boot: 50, holds: 0.9, share: 0.1 };
+  const MODEL = { version: 'lr-4.1', ridge: 3, prior: 5, slices: 5, folds: 10, gain: 0.01, boot: 50, holds: 0.9, share: 0.1 };
   const SECTORS = [
     ['Yield', /^(Risk Curators|Onchain Capital Allocator|Yield|Yield Aggregator|Basis Trading|Liquidity Manager|Leveraged Farming|Farm|Stablecoin Wrapper|Options Vault|Indexes)$/],
     ['Credit', /^(Lending|CDP|CDP Manager|Uncollateralized Lending|Collateral Management|Collateral Markets|Dual-Token Stablecoin|Algo-Stables)$/],
@@ -79,7 +80,8 @@
     { label: 'size, ln TVL', x: (f) => f.lt },
     { label: "sector's token share", x: (f, sh) => logit(sh(f)[0]) },
     { label: "category's token share", x: (f, sh) => logit(sh(f)[1]) },
-    { label: '7-day TVL growth', x: (f) => f.g },
+    // Excluded whatever it scores: farmers leave after a launch, so it would read outflows as a coming token.
+    { label: '7-day TVL growth', x: (f) => f.g, skip: 'excluded' },
     { label: 'chain count, ln', x: (f) => f.ch }, CONTROL,
   ];
 
@@ -158,8 +160,8 @@
     const steps = [{ label: 'baseline', s: best }];
     for (const t of terms) {
       const s = score(kept.concat(t)), sign = signHolds(rows, fit, kept.concat(t), t);
-      const ok = s.every((x, i) => x < best[i] * (1 - MODEL.gain)) && (sign === null || sign >= MODEL.holds);
-      steps.push({ label: t.label, s, sign, ok });
+      const ok = !t.skip && s.every((x, i) => x < best[i] * (1 - MODEL.gain)) && (sign === null || sign >= MODEL.holds);
+      steps.push({ label: t.label, s, sign, ok, why: t.skip });
       if (ok) { kept = kept.concat(t); best = s; }
     }
     return { kept, steps, best, base: steps[0].s };
@@ -194,13 +196,14 @@
     const om = fitOdds(pop, odds.kept);
     // Criterion 2's three figures, as in the header. `f` lends only its category; an unknown age is the median.
     const valueIfLaunch = (tvl, f) => tvl * Math.exp(vm.predict(Object.assign({}, f, { lt: Math.log(tvl / 1e8) })));
-    const tokenOdds = (noTokenDays, growth7d, f, tvl = f.p.tvl_usd) => om.predict(Object.assign({}, f, { lt: Math.log(tvl / 1e8), g: clamp(growth7d || 0, -50, 100) / 100, age: noTokenDays === null ? f.age : noTokenDays / 365.25 }));
-    const impliedValue = (tvl, growth7d, noTokenDays, f) => valueIfLaunch(tvl, f) * tokenOdds(noTokenDays, growth7d, f, tvl);
-    // Build-up: a new $100M peer in its category, flat week; add TVL, time with no token, then 7-day growth.
-    // Each step's dollar change is that figure's contribution.
+    const tokenOdds = (noTokenDays, f, tvl = f.p.tvl_usd) => om.predict(Object.assign({}, f, { lt: Math.log(tvl / 1e8), age: noTokenDays === null ? f.age : noTokenDays / 365.25 }));
+    const weekOn = (tvl, growth7d) => tvl * (1 + clamp(growth7d || 0, -50, 100) / 100);
+    const impliedValue = (tvl, growth7d, noTokenDays, f) => { const w = weekOn(tvl, growth7d); return valueIfLaunch(w, f) * tokenOdds(noTokenDays, f, w); };
+    // Build-up: a new $100M peer in its category, flat week; add TVL, then 7-day growth (TVL a week on), then
+    // time with no token. Each step's dollar change is that figure's contribution.
     function buildUp(f) {
-      const d = f.yr === null ? null : f.yr * 365.25, g = f.p.change_7d, tvl = f.p.tvl_usd, launch = valueIfLaunch(tvl, f);
-      return [['tvl', 0, tokenOdds(0, 0, f, 1e8)], ['tvl', launch, tokenOdds(0, 0, f)], ['days', launch, tokenOdds(d, 0, f)], ['growth', launch, tokenOdds(d, g, f)]].map(([k, v, o]) => [k, v, o, v * o]);
+      const d = f.yr === null ? null : f.yr * 365.25, tvl = f.p.tvl_usd, w = weekOn(tvl, f.p.change_7d);
+      return [[0, tokenOdds(0, f, 1e8)], [valueIfLaunch(tvl, f), tokenOdds(0, f)], [valueIfLaunch(w, f), tokenOdds(0, f, w)], [valueIfLaunch(w, f), tokenOdds(d, f, w)]].map(([v, o]) => [w, v, o, v * o]);
     }
     const ageTable = [[0, 1], [1, 2], [2, 3], [3, 99]].map(([a, z]) => { const g = pop.filter((f) => f.yr !== null && f.yr >= a && f.yr < z); return [a, z, g.length, mean(g.map((f) => f.tok))]; });
 
@@ -209,8 +212,8 @@
     for (const f of F) {
       if (watch.has(f.p.slug) || (!f.tok && !f.out)) {
         f.group = watch.has(f.p.slug) ? 'Ranked · watchlist' : f.p.tvl_usd >= snap.floor_usd ? 'Ranked · off-list, above the floor' : 'Ranked · early, below the floor';
-        const days = f.yr === null ? null : f.yr * 365.25, launch = valueIfLaunch(f.p.tvl_usd, f), odd = tokenOdds(days, f.p.change_7d, f), band = (d) => Math.max(1, Math.round(launch * Math.exp(d) * odd));
-        Object.assign(f, { yhat: Math.log(launch / f.p.tvl_usd), odds: odd, launch, implied: Math.max(1, Math.round(impliedValue(f.p.tvl_usd, f.p.change_7d, days, f))), low: band(vm.q[1]), high: band(vm.q[2]), watch: watch.has(f.p.slug), days: days === null ? null : Math.round(days) });
+        const days = f.yr === null ? null : f.yr * 365.25, w = weekOn(f.p.tvl_usd, f.p.change_7d), launch = valueIfLaunch(w, f), odd = tokenOdds(days, f, w), band = (d) => Math.max(1, Math.round(launch * Math.exp(d) * odd));
+        Object.assign(f, { yhat: Math.log(launch / w), week: w, wlt: Math.log(w / 1e8), odds: odd, launch, implied: Math.max(1, Math.round(impliedValue(f.p.tvl_usd, f.p.change_7d, days, f))), low: band(vm.q[1]), high: band(vm.q[2]), watch: watch.has(f.p.slug), days: days === null ? null : Math.round(days) });
         ranked.push(f);
       } else f.group = !f.tok ? 'Left out · ' + f.out : f.priced === 'comp' ? 'Token trades · priced comp' : f.priced ? "Token trades · TVL pooled into its token's comp" : f.p.mcap_usd > 0 ? 'Token trades · custody TVL' : 'Token recorded · no market cap';
     }
@@ -219,7 +222,7 @@
     // Rank range: refit both models on 30 bootstrap resamples, re-rank the board each time, keep P10–P90.
     const pick = resampler(11), seen = ranked.map(() => []);
     for (let b = 0; b < 30; b++) {
-      const v = fitValue(pick(comps), value.kept), o = fitOdds(pick(pop), odds.kept), iv = ranked.map((f) => f.p.tvl_usd * Math.exp(v.predict(f)) * o.predict(f));
+      const v = fitValue(pick(comps), value.kept), o = fitOdds(pick(pop), odds.kept), iv = ranked.map((f) => { const g = Object.assign({}, f, { lt: f.wlt }); return f.week * Math.exp(v.predict(g)) * o.predict(g); });
       [...iv.keys()].sort((x, y) => iv[y] - iv[x]).forEach((i, k) => seen[i].push(k + 1));
     }
     ranked.forEach((f, i) => { const s = sorted(seen[i]); f.rankLo = s[3]; f.rankHi = s[26]; });

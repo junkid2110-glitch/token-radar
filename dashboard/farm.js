@@ -72,7 +72,7 @@
     const cash = steps.reduce((s, x) => s + x.usd, 0);
     const hours = steps.reduce((s, x) => s + x.min, 0) / 60, net = drop - cash - capital;
     const verdict = net / hours >= FARM.hourly ? 'FARM' : net > 0 ? 'MARGINAL' : 'SKIP';
-    return { playbook: pb, label, route, gas, size, horizon, drop, cash, capital, carry, hours, net, perHour: net / hours, verdict, steps };
+    return { playbook: pb, label, route, gas, size, horizon, drop, cash, capital, carry, hours, net, even: ((cash + capital) * p.tvl_usd) / (v.implied * size), perHour: net / hours, verdict, steps };
   }
 
   // One board.json string per step: the action, then its cost, time and risk.
