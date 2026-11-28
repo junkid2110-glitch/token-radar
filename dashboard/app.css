@@ -97,8 +97,6 @@ table { width: 100%; border-collapse: collapse; }
 .grid td { padding: 5px 10px; border-bottom: 1px solid #18202b; text-align: right; white-space: nowrap; height: 33px; }
 .grid tbody tr { cursor: pointer; }
 .grid tbody tr:hover td { background: #121924; }
-.grid tbody tr.sel td { background: #171f2b; }
-.grid tbody tr.sel td:first-child { box-shadow: inset 2px 0 0 var(--amber); }
 .rk { color: var(--faint); font-family: var(--mono); width: 34px; }
 .pn { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .av { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; font: 700 10px var(--mono); color: #0a0d12; flex: none; }
