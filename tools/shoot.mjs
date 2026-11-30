@@ -12,11 +12,11 @@ import { pathToFileURL } from 'node:url';
 const out = resolve(process.argv[2] ?? 'out');
 const dest = resolve(process.argv[3] ?? 'screenshots');
 const SHOTS = [
-  ['1-board.jpg', '#/', 1440],
+  ['1-board.jpg', '#/?open=upshift', 1440],
   ['2-detail.jpg', '#/p/b14g', 1440],
   ['3-filtered.jpg', '#/?v=FARM&tvl=10000000', 1080, '#toolbar'],
 ];
-const W = 1440, H = 1440, LO = 300 * 1024, HI = 350000; // inside 300–350 KB whether a KB is 1,000 or 1,024 bytes
+const W = 1440, H = 1440, LO = 215 * 1024, HI = 238 * 1024; // ~215-238 KB each -> dossier.json < 1.0 MB
 
 const profile = mkdtempSync(join(tmpdir(), 'radar-shot-'));
 const port = 9300 + Math.floor(Math.random() * 500);

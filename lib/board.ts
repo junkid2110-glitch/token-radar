@@ -64,7 +64,7 @@ export function parseSnapshot(text: string): Snapshot {
 export function buildBoard(Radar: any, snapshot: Snapshot): { board: BoardRow[]; check: unknown } {
   const { rows } = Radar.valueBoard(snapshot);
   const board = rows.map((v: any) => {
-    const plan = Radar.planFor(v, Radar.MODEL.share);
+    const plan = Radar.planFor(v, Radar.MODEL.share, undefined, undefined, snapshot.as_of);
     return {
       slug: v.p.slug,
       name: v.p.name,
