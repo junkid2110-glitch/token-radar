@@ -1,103 +1,112 @@
-// Protocol-specific, dated farm plans for board.json & the page (anchored to snapshot.as_of).
+// Farm plans for board.json and the page: a dated schedule (day 0 = snapshot day), a deposit sized to the
+// protocol's TVL depth and risk, category-specific mechanism steps, cost, time and cash-flow running net.
 (function (root) {
-  'use strict';
-  const FARM = { hourly: 25, tbill: 0.04 }, MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  const CHAINS = [
-    [/^Solana$/, 0.01, 'SOL', 1], [/^Algorand$/, 0.01, 'ALGO', 1], [/^(Base|Arbitrum|Optimism|Linea|Unichain|Katana|Sophon|Manta)$/, 0.05, 'ETH', 1],
-    [/^Polygon$/, 0.03, 'POL', 1], [/^Plasma$/, 0.05, 'XPL', 1], [/^Monad$/, 0.05, 'MON', 1], [/^CORE$/, 0.05, 'CORE', 1], [/^Sonic$/, 0.03, 'S', 1],
-    [/^Berachain$/, 0.05, 'BERA', 1], [/^Hyperliquid L1$/, 0.02, 'HYPE', 1], [/^Avalanche$/, 0.08, 'AVAX', 1.2], [/^Binance$/, 0.12, 'BNB', 1.2],
-    [/^Flare$/, 0.03, 'FLR', 1.3], [/^Tron$/, 0.45, 'TRX', 2], [/^Ethereum$/, 3.2, 'ETH', 3], [/^Bitcoin$/, 3.5, 'BTC', 4],
-  ];
-  const chainInfo = (c) => { const m = CHAINS.find(([re]) => re.test(c)); return m ? { tx: m[1], token: m[2], tier: m[3] } : { tx: 0.15, token: 'gas', tier: 2.2 }; };
-  const PLAY = {
-    curator: ['Curated vault', 0.2], basis: ['Synthetic dollar', 0.18], cdp: ['Collateralised CDP', 0.35],
-    lending: ['Supply + loop', 0.35], perps: ['Perps + volume', 0.65], dex: ['LP + swaps', 0.7],
-    staking: ['Stake + reuse', 0.28], rwa: ['KYC + mint RWA', 0.15], vault: ['Yield vault', 0.22],
-    bridge: ['Cross-chain routes', 0.85], network: ['Ecosystem activity', 0.85],
+'use strict';
+// A farm must clear $25/h of work after every cost; a deposit is at most 0.05% of TVL (depth).
+const FARM = { hourly: 25, tbill: 0.04, depth: 0.0005, sizes: [1000, 2500, 5000, 10000, 15000, 25000], weeks: [4, 8, 13, 26] };
+// Gas per tx in USD [low, high] and route tier; the route is the protocol's lowest-tier chain.
+const GAS = [
+  [/^(Base|Arbitrum|Optimism|Solana|Hyperliquid L1|Plasma|Monad|Sonic|Berachain|Linea|Unichain|Katana|Avalanche|Binance|Polygon|Algorand|CORE|Flare|Sophon|Manta)$/, [0.01, 0.25], 1],
+  [/^Ethereum$/, [2, 8], 3],
+  [/^Bitcoin$/, [1.5, 6], 4],
+];
+const gasFor = (chain) => { const g = GAS.find(([re]) => re.test(chain)); return g ? { gas: g[1], tier: g[2] } : { gas: [0.02, 0.45], tier: 2.5 }; };
+
+// Playbook by category and sector; carry is the share of a 4% T-bill yield the deposit gives up.
+const PLAYBOOKS = { Yield: ['vault', 'Vault deposit', 0.2], Credit: ['lending', 'Supply + loop', 0.35], Trading: ['dex', 'LP + volume', 0.7], Staking: ['staking', 'Stake + reuse', 0.3], 'Real-world': ['rwa', 'KYC + mint', 0.15] };
+function playbookOf(cat) {
+  const c = cat || '';
+  if (/^(Risk Curators|Onchain Capital Allocator)$/.test(c)) return ['curator', 'Curated vault', 0.2];
+  if (/^(Basis Trading|Stablecoin Wrapper|Dual-Token Stablecoin|Algo-Stables)$/.test(c)) return ['basis', 'Synthetic dollar', 0.18];
+  if (/^CDP/.test(c)) return ['cdp', 'Collateralised CDP', 0.35];
+  return PLAYBOOKS[root.Radar.sectorOf(c)] || (/Bridge/.test(c) ? ['bridge', 'Bridge routes', 1] : ['network', 'Chain activity', 1]);
+}
+// Risk caps the deposit: under 180 days or $15M TVL is High, under a year or $50M Med; no date counts as old.
+const riskOf = (v) => ((v.days ?? 999) < 180 || v.p.tvl_usd < 15e6 ? ['High', 5000] : (v.days ?? 999) < 365 || v.p.tvl_usd < 5e7 ? ['Med', 10000] : ['Low', 25000]);
+
+function usd(n) { // shared with the page
+  const a = Math.abs(n), s = n < 0 ? '−$' : '$';
+  if (a >= 1e9) return s + (a / 1e9).toFixed(2) + 'B';
+  if (a >= 1e6) return s + (a / 1e6).toFixed(a >= 1e8 ? 0 : 1) + 'M';
+  if (a >= 1e3) return s + (a / 1e3).toFixed(a >= 1e4 ? 0 : 1) + 'k';
+  return s + a.toFixed(a >= 10 ? 0 : 2);
+}
+const MON = 'JanFebMarAprMayJunJulAugSepOctNovDec';
+const dateOf = (v, d) => { const t = new Date(Date.parse(v.asOf + 'T00:00:00Z') + d * 864e5); return t.getUTCDate() + ' ' + MON.substr(t.getUTCMonth() * 3, 3); };
+
+// One plan at a given deposit and holding time. The drop is pro rata to dollar-days: the community share of the
+// implied value, times this deposit's share of TVL, times its days over the counted season-days (prior season-days
+// already accrued, capped at one 70-day quarterly season window, plus this hold's days).
+function build(v, share, size, horizon) {
+  const p = v.p, name = p.name, [pb, label, carry] = playbookOf(p.category);
+  const chains = (p.chains.length ? p.chains : ['its home chain']).slice().sort((a, b) => gasFor(a).tier - gasFor(b).tier);
+  const route = chains[0], second = chains[1] || route, gas = gasFor(route).gas, tracked = Math.min(70, Math.max(14, Math.round((v.days ?? 90) * 0.15)));
+  const weeks = Math.floor((horizon - 1) / 7), counted = tracked + horizon;
+  const drop = (v.implied * share * size * horizon) / (p.tvl_usd * counted), capital = size * FARM.tbill * carry * (horizon / 365);
+  const steps = [];
+  const step = (day, at, kind, text, txs, fee, feeNote, min, time, g = gas) => {
+    const tx = (g[0] + g[1]) / 2, c = txs * tx + fee, how = (txs ? [`${txs} tx at ${usd(tx)}`] : []).concat(feeNote || []).join(' + ');
+    steps.push({ day, at, kind, text, how, usd: c, min, time });
   };
-  const playbookOf = (cat) => {
-    const c = cat || '';
-    const id = /^(Risk Curators|Onchain Capital Allocator)$/.test(c) ? 'curator'
-      : /^(Basis Trading|Stablecoin Wrapper|Dual-Token Stablecoin|Algo-Stables)$/.test(c) ? 'basis'
-      : /^CDP/.test(c) ? 'cdp'
-      : /^(Lending|Uncollateralized Lending|Collateral M)/.test(c) ? 'lending'
-      : /^(Derivatives|Options|Prediction Market|Interest Rate|Synthetics)/.test(c) ? 'perps'
-      : /^(Dexs|Liquidity Manager|OTC|Launchpad|NFT)/.test(c) ? 'dex'
-      : /^(Restaking|Staking Pool|Liquid |Restaked|Anchor BTC|Decentralized BTC)/.test(c) ? 'staking'
-      : /^(RWA|Payments|CeDeFi|Crypto Card|DOR|Insurance)/.test(c) ? 'rwa'
-      : /^(Yield|Leveraged Farming|Farm|Options Vault|Indexes)/.test(c) ? 'vault'
-      : /Bridge/.test(c) ? 'bridge' : 'network';
-    return [id, ...PLAY[id]];
-  };
-  function usd(n) { const a = Math.abs(n), s = n < 0 ? '−$' : '$'; return a >= 1e9 ? s + (a / 1e9).toFixed(2) + 'B' : a >= 1e6 ? s + (a / 1e6).toFixed(a >= 1e8 ? 0 : 1) + 'M' : a >= 1e3 ? s + (a / 1e3).toFixed(a >= 1e4 ? 0 : 1) + 'k' : s + a.toFixed(a >= 10 ? 0 : 2); }
-  const scheduleDate = (asOf, off) => { const d = new Date(Date.parse((asOf || '2026-11-14') + 'T00:00:00Z') + off * 86400000); return MONTHS[d.getUTCMonth()] + ' ' + d.getUTCDate(); };
-  const positionSize = (tvl) => [1000, 2500, 5000, 10000, 15000, 25000].filter((x) => x <= Math.max(1000, tvl * 0.00025)).pop() || 1000;
-  const horizonDays = (d) => (d === null ? 90 : d < 90 ? 120 : d < 240 ? 90 : d < 540 ? 75 : 56);
-
-  function planFor(v, share, sizeOpt, horizonOpt, asOf = '2026-11-14') {
-    const p = v.p, name = p.name, [pb, label, carry] = playbookOf(p.category), size = sizeOpt || positionSize(p.tvl_usd), horizon = horizonOpt || horizonDays(v.days), weeks = Math.max(2, Math.round(horizon / 7));
-    const chains = (p.chains.length ? p.chains : ['home chain']).slice().sort((a, b) => chainInfo(a).tier - chainInfo(b).tier);
-    const route = chains[0], second = chains[1] || route, ci = chainInfo(route), ci2 = chainInfo(second);
-    const outflow = p.change_7d !== null && p.change_7d <= -15, exitPct = outflow ? 0.2 : 0.3, exitTvl = p.tvl_usd * (1 - exitPct);
-    const drop = (v.implied * share * size) / (p.tvl_usd + size), tbillFull = size * FARM.tbill * (horizon / 365), capital = tbillFull * carry, steps = [];
-    let cum = 0;
-    const add = (day, dt, kind, text, txs, fee, note, min, time, risk, txUsd = ci.tx) => {
-      const c = txs * txUsd + fee; cum += c;
-      const parts = (txs ? [`${txs}tx×${usd(txUsd)} ${ci.token}`] : []).concat(note || []);
-      steps.push({ day, dt, when: dt ? `${day} · ${dt}` : day, kind, text, usd: c, cumCost: cum, runNet: drop - cum, cost: c || !parts.length ? (c ? usd(c) : 'Free') + (parts.length ? ` (${parts.join('+')})` : '') : parts.join('+'), min, time, risk });
-    };
-    const asset = route === 'Bitcoin' || /BTC/.test(p.category || '') ? 'BTC' : pb === 'staking' ? ci.token : pb === 'dex' ? 'USDC+pair' : 'USDC';
-    const ramp = Math.min(25, Math.max(1, size * 0.0005)), d0 = scheduleDate(asOf, 0), d1 = scheduleDate(asOf, 1), d7 = scheduleDate(asOf, 7), dEnd = scheduleDate(asOf, horizon);
-    const test = outflow ? ` Start ${usd(Math.round(size * 0.1))} (${p.change_7d.toFixed(1)}% 7d outflow), scale to ${usd(size)} after 24h.` : ` Test $100 first, then size to ${usd(size)} (${((size / p.tvl_usd) * 100).toFixed(3)}% TVL).`;
-
-    add('Day 0', d0, 'setup', `Verify ${name} contracts via DefiLlama; fund fresh ${route} wallet with ${usd(size)} ${asset} + ${usd(Math.max(2, ci.tx * 12))} ${ci.token} gas.`, 2, ramp, `${usd(ramp)} wd`, 15, '15m', 'Low');
-    if (pb === 'curator') {
-      add('Day 0', d0, 'enter', `Review ${name} curator fee & markets; deposit ${usd(size)} in deepest ${route} vault.${test}`, 2, 0, '', 15, '15m', 'Med');
-      add('Day 7', d7, 'deepen', p.chains.length > 1 ? `Mirror 25% (${usd(size * 0.25)}) in ${name}'s ${second} vault (${p.chains.length} chains).` : `Top up ${usd(Math.round(size * 0.15))} on day 7 for repeat deposit cadence.`, 2, 0, '', 10, '10m', 'Low', ci2.tx);
-    } else if (pb === 'basis') {
-      const slip = size * 0.001;
-      add('Day 0', d0, 'enter', `Mint ${usd(size)} of ${name}'s synthetic dollar at par on ${route} (or swap within 0.2% of $1).${test}`, 2, slip, `${usd(slip)} slip`, 15, '15m', 'Med');
-      add('Day 1', d1, 'stake', `Stake full ${usd(size)} in ${name}'s staking contract so staked balance & cooldown history index.`, 2, 0, '', 10, '10m', 'Low');
-    } else if (pb === 'cdp') {
-      const apr = size * 0.35 * 0.025 * (horizon / 365);
-      add('Day 0', d0, 'enter', `Deposit ${usd(size)} collateral into ${name} on ${route}; mint stablecoin at <=35% LTV (HF >=1.8).${test}`, 3, 0, '', 20, '20m', 'Med');
-      add('Day 1', d1, 'deepen', `Park minted stablecoin in ${name}'s stability pool or top LP to stack borrow + pool points.`, 2, apr, `${usd(apr)} borrow`, 15, '15m', 'High');
-    } else if (pb === 'lending') {
-      const apr = size * 0.3 * 0.025 * (horizon / 365);
-      add('Day 0', d0, 'enter', `Supply ${usd(size)} USDC/ETH to ${name}'s core ${route} market and enable collateral.${test}`, 2, 0, '', 12, '12m', 'Med');
-      add('Day 1', d1, 'loop', `Borrow 30% LTV & resupply once (HF >=1.8 against a 25% drop); never loop twice.`, 3, apr, `${usd(apr)} borrow`, 15, '15m', 'High');
-    } else if (pb === 'perps') {
-      const vol = size * 3 * (horizon / 30), fees = vol * 0.0004;
-      add('Day 0', d0, 'enter', `Deposit ${usd(size)} margin into ${name} on ${route} and check funding & maker tiers.${test}`, 2, 0, '', 15, '15m', 'Med');
-      add(`Wks 1–${weeks}`, '', 'volume', `Run delta-neutral maker trades totalling ${usd(vol)} across ${weeks} active weeks.`, weeks * 2, fees, `${usd(fees)} fees`, weeks * 8, `8m/w×${weeks}`, 'Med');
-    } else if (pb === 'dex') {
-      const vol = size * 2.5 * (horizon / 30), fees = vol * 0.0005;
-      add('Day 0', d0, 'enter', `Provide ${usd(size)} to ${name}'s deepest ${route} pool in a wide range.${test}`, 3, 0, '', 15, '15m', 'Med');
-      add(`Wks 1–${weeks}`, '', 'volume', `Execute 1–2 swaps weekly (${usd(vol)} total); recenter LP only if price exits band.`, weeks * 2, fees, `${usd(fees)} fees`, weeks * 8, `8m/w×${weeks}`, 'Low');
-    } else if (pb === 'staking') {
-      add('Day 0', d0, 'enter', `Stake ${usd(size)} ${asset} via ${name} on ${route}; keep receipt token in same wallet.${test}`, 2, 0, '', 15, '15 min + unbond', 'Med');
-      add('Day 7', d7, 'reuse', `Deploy receipt once as collateral/LP on a partner ${route} market${p.chains.length > 1 ? ` or bridge to ${second}` : ''}.`, 3, 0, '', 15, '15 min', 'Med');
-    } else if (pb === 'rwa') {
-      const tk = Math.max(size, 1000), fee = tk * 0.002;
-      add('Day 0', d0, 'kyc', `Complete ${name} KYC onboarding (1–3d) with the exact ${route} wallet you will hold.`, 0, 0, '', 35, '35m+KYC', 'Low');
-      add('Day 1', d1, 'mint', `Subscribe/mint ${usd(tk)} of ${name}'s tokenised asset on ${route}; hold in self-custody.`, 2, fee, `${usd(fee)} issuer`, 15, '15m', 'Low');
-    } else if (pb === 'vault') {
-      add('Day 0', d0, 'enter', `Check ${name} allocations & withdrawal queue; deposit ${usd(size)} in top ${route} vault.${test}`, 2, 0, '', 15, '15m', 'Med');
-      add('Day 7', d7, 'deepen', p.chains.length > 1 ? `Mirror 25% into ${name}'s ${second} vault across ${p.chains.length} chains.` : `Add ${usd(Math.round(size * 0.1))} top-up in week 2 to prove active tenure.`, 2, 0, '', 10, '10m', 'Low', ci2.tx);
-    } else {
-      const fee = size * 0.0012;
-      add('Day 0', d0, 'enter', pb === 'bridge' ? `Bridge ${usd(size)} via ${name} (${route}→${second}) and return after 7d.` : `Bridge ${usd(size)} to ${route}; run 3 native ${name} actions (swap, lend, stake).`, 3, fee, `${usd(fee)} fees`, 25, '25m', 'Med');
-      add(`Wks 2–${weeks}`, '', 'cadence', `Repeat one distinct route or contract call every 2 weeks to build active-month history.`, Math.max(2, Math.round(weeks / 2)), fee * 0.5, `${usd(fee * 0.5)} fees`, Math.round(weeks * 4), '8m biwk', 'Med');
-    }
-    add(`Wks 1–${weeks}`, '', 'track', `Log deposit tx hashes & weekly points; track ${name} TVL (${usd(p.tvl_usd)} today) and TGE news.`, 0, 0, '', weeks * 4, `4m/w×${weeks}`, 'Low');
-    add('Any day', '', 'exit', `Exit if TVL falls below ${usd(exitTvl)} (−${Math.round(exitPct * 100)}%${outflow ? ', tightened for outflow' : ''}), withdrawals pause, or no retro drop.`, 2, 0, '', 10, '10m', 'Low');
-    add(`Day ${horizon}`, dEnd, 'claim', `Unwind ${dEnd} (${horizon}d hold; ${v.days === null ? 'listing unknown' : v.days + 'd no token'}). Claim via official link on TGE.`, 2, 0, `${usd(capital)} cap`, 15, '15m', 'Med');
-
-    const cash = steps.reduce((s, x) => s + x.usd, 0), hours = steps.reduce((s, x) => s + x.min, 0) / 60, net = drop - cash - capital, perHour = net / hours;
-    steps[steps.length - 1].runNet = net;
-    return { playbook: pb, label, route, token: ci.token, txUsd: ci.tx, size, horizon, weeks, asOf, drop, cash, capital, tbillFull, carry, hours, net, perHour, even: ((cash + capital) * (p.tvl_usd + size)) / (v.implied * size), verdict: perHour >= FARM.hourly ? 'FARM' : net > 0 ? 'MARGINAL' : 'SKIP', exitTvl, outflow, steps };
+  const asset = route === 'Bitcoin' || /BTC/.test(p.category || '') ? 'BTC' : pb === 'staking' ? 'the native asset' : pb === 'dex' ? 'USDC and the pair asset' : 'USDC';
+  step('Day 0', 0, 'fund', `Verify ${name}'s contracts from DefiLlama; withdraw ${usd(size)} of ${asset} to a fresh wallet on ${route}, one wallet per protocol.`, 1, size * 0.001, `${usd(size * 0.001)} withdrawal`, 15, '15 min');
+  if (pb === 'curator' || pb === 'vault') {
+    step('Day 0', 0, 'enter', `Deposit ${usd(size)} into ${name}'s largest ${pb === 'curator' ? 'curated ' : ''}vault on ${route}; check its market allocations and withdrawal queue first.`, 2, 0, '', 15, '15 min');
+    step('Day 1', 1, 'boost', p.chains.length > 1 ? `Move 30% into a ${name} vault on ${second} for multi-chain use.` : `Re-deposit week-1 yield: point schemes weight tenure and active top-ups.`, 2, 0, '', 10, '10 min', gasFor(second).gas);
+  } else if (pb === 'basis') {
+    step('Day 0', 0, 'enter', `Mint ${usd(size)} of ${name}'s synthetic dollar at par on ${route} (or swap within 0.2% of $1).`, 2, size * 0.0005, `${usd(size * 0.0005)} mint/slip`, 15, '15 min');
+    step('Day 1', 1, 'boost', `Stake the full ${usd(size)} in ${name}'s staking contract to record balance and tenure.`, 2, 0, '', 10, '10 min');
+  } else if (pb === 'cdp' || pb === 'lending') {
+    const apr = size * 0.35 * 0.03 * (horizon / 365);
+    step('Day 0', 0, 'enter', `Supply ${usd(size)} of ${pb === 'cdp' ? 'blue-chip collateral' : 'USDC'} to ${name} on ${route} as collateral.`, 2, 0, '', 10, '10 min');
+    step('Day 1', 1, 'boost', pb === 'cdp' ? `Mint ${name}'s stablecoin at 35% LTV (HF ≥ 1.8) and park in the stability pool.` : `Borrow at 35% LTV and resupply once (HF ≥ 1.8 survives a 25% drawdown).`, 3, apr, `${usd(apr)} net interest`, 15, '15 min');
+  } else if (pb === 'dex') {
+    const fees = size * 4 * 0.0005 * (horizon / 30);
+    step('Day 0', 0, 'enter', `Provide ${usd(size)} to ${name}'s deepest stable/blue-chip pool on ${route}, week-wide range.`, 3, 0, '', 15, '15 min');
+    step(`Days 1–${horizon}`, 1, 'boost', `Swap ${usd(size * 4)}/mo through ${name} in 8 trades to build volume and active days.`, Math.round((8 * horizon) / 30), fees, `${usd(fees)} swap fees`, 2 * Math.round((8 * horizon) / 30), '2 min/swap');
+  } else if (pb === 'staking') {
+    step('Day 0', 0, 'enter', `Stake ${usd(size)} of ${asset} through ${name} on ${route} and hold the receipt token.`, 2, 0, '', 15, '15 min');
+    step('Day 1', 1, 'boost', `Use the receipt token once as collateral or LP on ${route} to show DeFi use.`, 3, 0, '', 15, '15 min');
+  } else if (pb === 'rwa') {
+    const fee = size * 0.0025;
+    step('Day 0', 0, 'enter', `Complete ${name} onboarding (KYC if needed) and mint/subscribe ${usd(size)} on ${route}.`, 2, fee, `${usd(fee)} issuer fee`, 60, '1 h; KYC 1–3d');
+    step('Day 30', 30, 'boost', `Add a small top-up subscription from the same wallet to record repeat tenure.`, 2, 0, '', 10, '10 min');
+  } else {
+    const fee = size * 0.0015;
+    step('Day 0', 0, 'enter', pb === 'bridge' ? `Bridge ${usd(size)} through ${name} from ${route} to ${second}.` : `Bridge ${usd(size)} to ${route} and use ${name}'s native staking or top app.`, 3, fee, `${usd(fee)} bridge fee`, 30, '30 min');
+    step('Day 14', 14, 'boost', pb === 'bridge' ? `Bridge back on a second route: distinct routes and months count most.` : `Use two more apps (swap, lend) so the wallet reads as an active user.`, 6, fee, `${usd(fee)} fees`, 30, '30 min');
   }
+  step(`Weekly ×${weeks}`, 7, 'track', `Check points, token news and ${name}'s TVL against the exit line; log the balance.`, 0, 0, '', 5 * weeks, `5 min ×${weeks}`);
+  step('Any day', null, 'guard', `Exit early if TVL falls under ${usd(p.tvl_usd * 0.7)} (−30%) or a token launches with nothing for depositors.`, 0, 0, '', 0, '—');
+  step(`Day ${horizon}`, horizon, 'exit', `Withdraw and return ${usd(size)} to the exchange (${horizon}/${counted} counted season-days: ${tracked} prior + ${horizon} held).`, 2, 0, '', 15, '15 min');
+  step('On a token', null, 'claim', `Claim on day one and sell enough to cover costs: ${share * 100}% × ${usd(v.implied)} × ${(100 * size / p.tvl_usd).toFixed(4)}% TVL × ${horizon}/${counted}d ≈ ${usd(drop)}.`, 1, 0, '', 10, '10 min');
+  // Running net: cash costs as they fall, capital time at the exit, the expected drop at the claim.
+  let run = 0;
+  for (const s of steps) {
+    const k = s.kind === 'exit' ? capital : 0;
+    if (k) s.how += ` + ${usd(k)} capital time (${carry * 100}% of a 4% T-bill)`;
+    s.all = s.usd + k; s.cost = s.all ? `${usd(s.all)} (${s.how})` : 'Free';
+    run += (s.kind === 'claim' ? drop : 0) - s.all; s.net = run;
+  }
+  const cash = steps.reduce((s, x) => s + x.usd, 0), hours = steps.reduce((s, x) => s + x.min, 0) / 60, net = drop - cash - capital;
+  const verdict = net / hours >= FARM.hourly ? 'FARM' : net > 0 ? 'MARGINAL' : 'SKIP';
+  return { playbook: pb, label, route, gas, size, horizon, counted, drop, cash, capital, carry, hours, net, perHour: net / hours, verdict, steps };
+}
 
-  const stepText = (s) => `[${s.when}] ${s.text} Cost: ${s.cost}. Time: ${s.time}. Risk: ${s.risk}.`;
-  root.Radar = Object.assign(root.Radar || {}, { FARM, planFor, positionSize, horizonDays, scheduleDate, stepText, usd });
+const best = (plans) => plans.reduce((a, o) => (o.perHour > a.perHour ? o : a));
+// planFor(v, share): the smallest deposit under the depth and risk caps whose best hold clears $25/h; else the
+// deposit and hold with the best net. A given size or horizon is kept.
+function planFor(v, share, size, horizon) {
+  const [risk, rcap] = riskOf(v), cap = Math.max(1000, Math.min(rcap, v.p.tvl_usd * FARM.depth));
+  const at = (z) => (horizon ? build(v, share, z, horizon) : best(FARM.weeks.map((w) => build(v, share, z, w * 7))));
+  const opts = size ? [at(size)] : FARM.sizes.filter((z) => z <= cap).map(at);
+  const pick = opts.find((o) => o.verdict === 'FARM') || opts.reduce((a, o) => (o.net > a.net ? o : a));
+  const why = pick.verdict === 'FARM' ? `the smallest that clears $${FARM.hourly}/h` : pick.net > 0 ? `best net; none clears $${FARM.hourly}/h` : 'least loss; none pays';
+  return Object.assign(pick, { risk, rcap, cap, why });
+}
+
+// One board.json string per step: when, the action, then its cost, time and the running net.
+const stepText = (s) => `${s.day}: ${s.text} Cost: ${s.cost}. Time: ${s.time}. Running net: ${usd(s.net)}.`;
+
+root.Radar = Object.assign(root.Radar || {}, { FARM, planFor, stepText, usd, dateOf });
 })(typeof window !== 'undefined' ? window : globalThis);

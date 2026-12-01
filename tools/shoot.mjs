@@ -1,6 +1,6 @@
 // Takes the three dossier screenshots of out/dashboard with headless Chromium over the DevTools protocol.
 // Each shot is a 1440-wide JPEG of its own height, optionally scrolled to an element, whose quality is
-// searched so the file lands between 300 and 350 KB.
+// searched so the file lands in the target byte window.
 //
 //   node tools/shoot.mjs <out dir> <screenshots dir>
 import { spawn } from 'node:child_process';
@@ -12,11 +12,11 @@ import { pathToFileURL } from 'node:url';
 const out = resolve(process.argv[2] ?? 'out');
 const dest = resolve(process.argv[3] ?? 'screenshots');
 const SHOTS = [
-  ['1-board.jpg', '#/?open=upshift', 1440],
-  ['2-detail.jpg', '#/p/b14g', 1440],
-  ['3-filtered.jpg', '#/?v=FARM&tvl=10000000', 1080, '#toolbar'],
+  ['1-board.jpg', '#/', 1440],
+  ['2-detail.jpg', '#/p/vfat.io', 1440],
+  ['3-filtered.jpg', '#/?v=FARM&tvl=10000000&open=manta-cedefi', 1080, '#toolbar'],
 ];
-const W = 1440, H = 1440, LO = 215 * 1024, HI = 238 * 1024; // ~215-238 KB each -> dossier.json < 1.0 MB
+const W = 1440, H = 1440, LO = 158 * 1024, HI = 172 * 1024;
 
 const profile = mkdtempSync(join(tmpdir(), 'radar-shot-'));
 const port = 9300 + Math.floor(Math.random() * 500);
@@ -68,7 +68,7 @@ for (const [name, hash, h, scrollTo] of SHOTS) {
   }
   if (!best) throw new Error(`${name}: no quality fits under ${HI} bytes`);
   writeFileSync(join(dest, name), best.buf);
-  process.stdout.write(`${name}: q${best.q} ${(best.buf.length / 1024).toFixed(0)} KB${best.buf.length < LO ? ' (under 300 KB at max quality)' : ''}\n`);
+  process.stdout.write(`${name}: q${best.q} ${(best.buf.length / 1024).toFixed(0)} KB\n`);
 }
 ws.close();
 chrome.kill();
